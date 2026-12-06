@@ -694,3 +694,175 @@ MarioMoveY:
 .done:
         popa
         ret
+
+; Blocks, Coins & Power-Ups
+
+; Name: HitBlock
+; Purpose: process block interaction when Mario's head hits (px, py)
+; Inputs: [bp+6]=px, [bp+4]=py
+; Outputs: modifies map_work, awards score/coins, or spawns a mushroom
+; Registers changed: none
+HitBlock:
+        push    bp
+        mov     bp, sp
+        pusha
+        push    word [bp+6]
+        push    word [bp+4]
+        call    TileOffset
+        mov     si, ax
+        mov     al, [map_work+si]
+        cmp     al, TILE_BRICK
+        jne     .qcoin
+        cmp     byte [form], 1          ; only Super Mario breaks bricks
+        jne     .done
+        mov     byte [map_work+si], TILE_SKY
+        push    word 50
+        call    AddScore
+        jmp     .done
+.qcoin:
+        cmp     al, TILE_QCOIN
+        jne     .qmush
+        mov     byte [map_work+si], TILE_EMPTY
+        call    CollectCoin             ; +200 pts and +1 coin
+        jmp     .done
+.qmush:
+        cmp     al, TILE_QMUSH
+        jne     .done
+        mov     byte [map_work+si], TILE_EMPTY
+        mov     ax, [bp+6]
+        and     ax, 0FFF0h              ; align mushroom X to block left edge
+        mov     bx, [bp+4]
+        and     bx, 0FFF0h              ; mushroom feet rest on top of block
+        push    ax
+        push    bx
+        call    SpawnMushroom
+.done:
+        popa
+        pop     bp
+        ret     4
+
+; Name: SpawnMushroom
+; Purpose: allocate a free slot in enemies[] for a power-up mushroom
+; Inputs: [bp+6]=world X, [bp+4]=feet world Y
+; Outputs: writes T_MUSH record into enemies[]
+; Registers changed: none
+SpawnMushroom:
+        push    bp
+        mov     bp, sp
+        pusha
+        mov     si, enemies
+        mov     cx, MAX_ENT
+.find:
+        cmp     byte [si+E_TYPE], T_NONE
+        je      .use                    ; reuse first empty slot
+        add     si, E_SIZE
+        dec     cx
+        jnz     .find
+        jmp     .done
+.use:
+        mov     byte [si+E_TYPE], T_MUSH
+        mov     byte [si+E_STATE], S_WALK
+        mov     ax, [bp+6]
+        mov     [si+E_X], ax
+        mov     ax, [bp+4]
+        mov     [si+E_Y], ax
+        mov     byte [si+E_ACC], 0
+        mov     byte [si+E_DIR], 1      ; mushrooms always start moving right
+        mov     byte [si+E_TIMER], 0
+        mov     byte [si+E_GRACE], 0
+.done:
+        popa
+        pop     bp
+        ret     4
+
+; Name: TouchTile
+; Purpose: collect coin tiles or trigger flag pole win at (px, py)
+; Inputs: [bp+6]=px, [bp+4]=py
+; Outputs: updates map_work, coins/score, or sets flag_hit and flag_col
+; Registers changed: none
+TouchTile:
+        push    bp
+        mov     bp, sp
+        pusha
+        mov     ax, [bp+6]
+        cmp     ax, 0
+        jl      .done
+        cmp     ax, LEVEL_PIX
+        jge     .done
+        mov     ax, [bp+4]
+        cmp     ax, 0
+        jl      .done
+        cmp     ax, 192
+        jge     .done
+        push    word [bp+6]
+        push    word [bp+4]
+        call    GetTile
+        cmp     al, TILE_COIN
+        jne     .flag
+        push    word [bp+6]
+        push    word [bp+4]
+        call    TileOffset
+        mov     si, ax
+        mov     byte [map_work+si], TILE_SKY
+        call    CollectCoin             ; remove coin from working map and award +200
+        jmp     .done
+.flag:
+        cmp     al, TILE_FLAG
+        jne     .done
+        mov     byte [flag_hit], 1      ; signal win sequence for CheckEnd
+        mov     ax, [bp+6]
+        shr     ax, 4
+        mov     [flag_col], ax          ; record pole column for snapping Mario X
+.done:
+        popa
+        pop     bp
+        ret     4
+
+; Name: TouchRow
+; Purpose: check left and right edges of Mario's hitbox at height py
+; Inputs: [bp+4]=world Y
+; Outputs: calls TouchTile on left and right probe points
+; Registers changed: none
+TouchRow:
+        push    bp
+        mov     bp, sp
+        push    ax
+        mov     ax, [mario_x]
+        add     ax, 2                   ; left side of 12px hitbox
+        push    ax
+        push    word [bp+4]
+        call    TouchTile
+        mov     ax, [mario_x]
+        add     ax, 13                  ; right side of 12px hitbox
+        push    ax
+        push    word [bp+4]
+        call    TouchTile
+        pop     ax
+        pop     bp
+        ret     2
+
+; Name: MarioTouchTiles
+; Purpose: scan feet, waist, and head rows for coins or the flag pole
+; Inputs: mario_x, mario_y
+; Outputs: updates coins/flag state via TouchRow
+; Registers changed: none
+MarioTouchTiles:
+        pusha
+        call    MarioHeight
+        mov     si, ax
+        mov     ax, [mario_y]
+        dec     ax                      ; feet row
+        push    ax
+        call    TouchRow
+        mov     ax, [mario_y]
+        mov     bx, si
+        shr     bx, 1
+        sub     ax, bx                  ; waist row
+        push    ax
+        call    TouchRow
+        mov     ax, [mario_y]
+        sub     ax, si                  ; head row
+        push    ax
+        call    TouchRow
+        popa
+        ret
