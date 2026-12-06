@@ -1,0 +1,1 @@
+nasm -f bin mario.asm -o MARIO.COM
