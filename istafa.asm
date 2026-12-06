@@ -376,3 +376,321 @@ MarioHeight:
         mov     ax, 32
 .small:
         ret
+
+; Player Physics & Movement
+
+; Name: UpdateMario
+; Purpose: save previous Y, apply horizontal/vertical velocities, and
+;          resolve world tile collisions
+; Inputs: mario_x, mario_y, mario_vx, mario_vy, keys[]
+; Outputs: updates Mario position, velocity, and ground state
+; Registers changed: none
+UpdateMario:
+        pusha
+        mov     ax, [mario_y]
+        mov     [mario_prev_y], ax      ; saved for stomp upper-half test
+        call    MarioHorizontal
+        call    MarioJumpGravity
+        call    MarioMoveX              ; resolve X before Y to avoid corner snags
+        call    MarioMoveY
+        popa
+        ret
+
+; Name: MarioHorizontal
+; Purpose: update horizontal velocity from Left/Right/Shift keys and
+;          apply braking or ground friction
+; Inputs: keys[], mario_vx
+; Outputs: updates mario_vx and facing
+; Registers changed: none
+MarioHorizontal:
+        push    ax
+        push    bx
+        mov     bx, WALK_MAX            ; default speed cap
+        cmp     byte [keys+KEY_LSHIFT], 0
+        je      .limit
+        mov     bx, RUN_MAX             ; Shift raises cap to run speed
+.limit:
+        mov     al, [keys+KEY_RIGHT]
+        mov     ah, [keys+KEY_LEFT]
+        cmp     al, ah                  ; both pressed or neither -> apply friction
+        je      .friction
+        cmp     al, 0
+        je      .goleft
+        mov     byte [facing], 0        ; face right
+        mov     ax, [mario_vx]
+        cmp     ax, 0
+        jl      .brakeR                 ; moving left while pressing right -> brake faster
+        add     ax, ACCEL
+        cmp     ax, bx
+        jle     .saveR
+        mov     ax, bx
+        jmp     .saveR
+.brakeR:
+        add     ax, BRAKE
+.saveR:
+        mov     [mario_vx], ax
+        jmp     .out
+.goleft:
+        mov     byte [facing], 1        ; face left (mirror sprite)
+        mov     ax, [mario_vx]
+        cmp     ax, 0
+        jg      .brakeL                 ; moving right while pressing left -> brake faster
+        sub     ax, ACCEL
+        neg     bx
+        cmp     ax, bx
+        jge     .saveL
+        mov     ax, bx
+        jmp     .saveL
+.brakeL:
+        sub     ax, BRAKE
+.saveL:
+        mov     [mario_vx], ax
+        jmp     .out
+.friction:
+        mov     ax, [mario_vx]          ; decelerate smoothly toward zero
+        cmp     ax, 0
+        jg      .fricpos
+        jl      .fricneg
+        jmp     .out
+.fricpos:
+        sub     ax, FRICTION
+        jge     .saveF
+        xor     ax, ax
+        jmp     .saveF
+.fricneg:
+        add     ax, FRICTION
+        jle     .saveF
+        xor     ax, ax
+.saveF:
+        mov     [mario_vx], ax
+.out:
+        pop     bx
+        pop     ax
+        ret
+
+; Name: MarioJumpGravity
+; Purpose: handle ground jump initiation, variable jump cut-off on key
+;          release, and downward gravity acceleration
+; Inputs: keys[KEY_SPACE], on_ground, jump_prev, jump_active, mario_vy
+; Outputs: updates mario_vy, on_ground, jump_prev, jump_active
+; Registers changed: none
+MarioJumpGravity:
+        push    ax
+        cmp     byte [keys+KEY_SPACE], 0
+        je      .released
+        cmp     byte [jump_prev], 0     ; require fresh press (no hold auto-jump)
+        jne     .gravity
+        cmp     byte [on_ground], 0     ; jump allowed only from solid ground
+        je      .gravity
+        mov     word [mario_vy], JUMP_START
+        mov     byte [on_ground], 0
+        mov     byte [jump_active], 1
+        jmp     .gravity
+.released:
+        cmp     byte [jump_active], 0   ; short hop: clamp upward speed if Space released
+        je      .gravity
+        cmp     word [mario_vy], 0
+        jge     .gravity
+        cmp     word [mario_vy], JUMP_CUT
+        jge     .gravity
+        mov     word [mario_vy], JUMP_CUT
+.gravity:
+        mov     al, [keys+KEY_SPACE]
+        mov     [jump_prev], al
+        mov     ax, [mario_vy]
+        add     ax, GRAVITY
+        cmp     ax, MAX_FALL            ; cap terminal fall speed
+        jle     .store
+        mov     ax, MAX_FALL
+.store:
+        mov     [mario_vy], ax
+        pop     ax
+        ret
+
+; Name: MarioProbeColumn
+; Purpose: check feet, waist, and head at world X for solid tiles
+; Inputs: [bp+4]=world X
+; Outputs: AX = 1 if any probe point hits a solid tile, else 0
+; Registers changed: AX
+MarioProbeColumn:
+        push    bp
+        mov     bp, sp
+        push    bx
+        push    cx
+        call    MarioHeight
+        mov     cx, ax
+        push    word [bp+4]
+        mov     ax, [mario_y]
+        dec     ax                      ; probe 1px above feet
+        push    ax
+        call    IsSolid
+        cmp     ax, 0
+        jne     .yes
+        push    word [bp+4]
+        mov     ax, [mario_y]
+        mov     bx, cx
+        shr     bx, 1
+        sub     ax, bx                  ; probe waist (handles 32px Super Mario)
+        push    ax
+        call    IsSolid
+        cmp     ax, 0
+        jne     .yes
+        push    word [bp+4]
+        mov     ax, [mario_y]
+        sub     ax, cx                  ; probe head
+        push    ax
+        call    IsSolid
+        jmp     .out
+.yes:
+        mov     ax, 1
+.out:
+        pop     cx
+        pop     bx
+        pop     bp
+        ret     2
+
+; Name: MarioMoveX
+; Purpose: integrate 8.8 horizontal velocity and push Mario out of walls
+; Inputs: mario_x, mario_xf, mario_vx
+; Outputs: updates mario_x, mario_xf, mario_vx
+; Registers changed: none
+MarioMoveX:
+        pusha
+        mov     ax, [mario_vx]          ; 8.8 fixed-point step: AL=frac, AH=signed int
+        mov     bl, al
+        mov     al, ah
+        cbw
+        add     [mario_xf], bl
+        adc     [mario_x], ax
+        cmp     word [mario_vx], 0
+        jl      .left
+        jg      .right
+        jmp     .done
+.right:
+        mov     ax, [mario_x]
+        add     ax, 13                  ; right edge of 12px centered hitbox
+        push    ax
+        call    MarioProbeColumn
+        cmp     ax, 0
+        je      .done
+        mov     ax, [mario_x]
+        add     ax, 13
+        and     ax, 0FFF0h              ; snap flush against tile left edge
+        sub     ax, 14
+        mov     [mario_x], ax
+        mov     word [mario_vx], 0
+        mov     byte [mario_xf], 0
+        jmp     .done
+.left:
+        mov     ax, [mario_x]
+        add     ax, 2                   ; left edge of 12px centered hitbox
+        push    ax
+        call    MarioProbeColumn
+        cmp     ax, 0
+        je      .done
+        mov     ax, [mario_x]
+        add     ax, 2
+        and     ax, 0FFF0h              ; snap flush against tile right edge
+        add     ax, 16
+        sub     ax, 2
+        mov     [mario_x], ax
+        mov     word [mario_vx], 0
+        mov     byte [mario_xf], 0
+.done:
+        popa
+        ret
+
+; Name: MarioStepY
+; Purpose: add 8.8 vertical velocity to Mario's Y coordinate
+; Inputs: mario_vy, mario_yf, mario_y
+; Outputs: updates mario_yf and mario_y
+; Registers changed: none
+MarioStepY:
+        push    ax
+        push    bx
+        mov     ax, [mario_vy]          ; 8.8 fixed-point vertical integration
+        mov     bl, al
+        mov     al, ah
+        cbw
+        add     [mario_yf], bl
+        adc     [mario_y], ax
+        pop     bx
+        pop     ax
+        ret
+
+; Name: MarioMoveY
+; Purpose: move vertically, snap onto floors, or trigger ceiling blocks
+; Inputs: mario_x, mario_y, mario_vy
+; Outputs: updates mario_y, mario_vy, on_ground, stomp_chain, jump_active
+; Registers changed: none
+MarioMoveY:
+        pusha
+        mov     byte [on_ground], 0
+        call    MarioStepY
+        cmp     word [mario_vy], 0
+        jl      .rising
+        mov     dx, [mario_y]           ; test left & right foot corners on floor
+        mov     bx, [mario_x]
+        add     bx, 2
+        push    bx
+        push    dx
+        call    IsSolid
+        mov     cx, ax
+        mov     bx, [mario_x]
+        add     bx, 13
+        push    bx
+        push    dx
+        call    IsSolid
+        or      cx, ax
+        jnz     .landed
+        jmp     .done
+.landed:
+        mov     ax, [mario_y]
+        and     ax, 0FFF0h              ; align feet cleanly to tile top
+        mov     [mario_y], ax
+        mov     byte [mario_yf], 0
+        mov     word [mario_vy], 0
+        mov     byte [on_ground], 1
+        mov     word [stomp_chain], 0   ; landing ends active stomp chain
+        mov     byte [jump_active], 0
+        jmp     .done
+.rising:
+        call    MarioHeight
+        mov     si, ax
+        mov     dx, [mario_y]
+        sub     dx, si                  ; head y = feet_y - height
+        mov     bx, [mario_x]
+        add     bx, 2                   ; test left, right, and center of head
+        push    bx
+        push    dx
+        call    IsSolid
+        mov     cx, ax
+        mov     bx, [mario_x]
+        add     bx, 13
+        push    bx
+        push    dx
+        call    IsSolid
+        or      cx, ax
+        mov     bx, [mario_x]
+        add     bx, 8
+        push    bx
+        push    dx
+        call    IsSolid
+        or      cx, ax
+        jz      .done
+        mov     bx, [mario_x]
+        add     bx, 8                   ; trigger the block above horizontal head center
+        push    bx
+        push    dx
+        call    HitBlock
+        mov     ax, dx
+        and     ax, 0FFF0h
+        add     ax, TILE
+        add     ax, si                  ; place head flush below ceiling tile
+        mov     [mario_y], ax
+        mov     byte [mario_yf], 0
+        mov     word [mario_vy], 0
+        mov     byte [jump_active], 0
+.done:
+        popa
+        ret
