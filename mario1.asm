@@ -1221,7 +1221,431 @@ DrawGameFrame:
         popa
         ret
 
-%include "istafa.asm"
+; Name: DrawTitle
+; Purpose: render the bordered Title screen and START/EXIT menu
+; Inputs: menu_sel
+; Outputs: updates frame buffer
+; Registers changed: none
+DrawTitle:
+        pusha
+        call    ClearFrame
+        xor     bx, bx
+.hor:
+        mov     ax, bx
+        shl     ax, 4
+        push    word TILE_STAIR
+        push    ax
+        push    word 0
+        call    DrawTile
+        push    word TILE_STAIR
+        push    ax
+        push    word 176
+        call    DrawTile
+        inc     bx
+        cmp     bx, 20
+        jb      .hor
+        mov     bx, 1
+.ver:
+        mov     ax, bx
+        shl     ax, 4
+        push    word TILE_STAIR
+        push    word 0
+        push    ax
+        call    DrawTile
+        push    word TILE_STAIR
+        push    word 304
+        push    ax
+        call    DrawTile
+        inc     bx
+        cmp     bx, 11
+        jb      .ver
+        mov     bx, 1
+.ground:
+        mov     ax, bx
+        shl     ax, 4
+        push    word TILE_GROUND
+        push    ax
+        push    word 160
+        call    DrawTile
+        inc     bx
+        cmp     bx, 19
+        jb      .ground
+        push    word 24
+        push    word 144
+        push    word gfx_mario_stand
+        push    word 0
+        call    DrawSprite
+        push    word 272
+        push    word 144
+        push    word gfx_koopa
+        push    word 0
+        call    DrawSprite
+        PRINTC  28, s_title1, 12, 3
+        PRINTC  62, s_title2, 15, 2
+        BOX     104, 88, 112, 52, 15, 0
+        mov     ax, 14
+        mov     dx, 15
+        mov     cx, 98
+        cmp     byte [menu_sel], 0
+        je      .colours
+        mov     ax, 15
+        mov     dx, 14
+        mov     cx, 118
+.colours:
+        push    word 132
+        push    word 98
+        push    word s_start
+        push    ax
+        push    word 1
+        call    DrawText
+        push    word 132
+        push    word 118
+        push    word s_exit
+        push    dx
+        push    word 1
+        call    DrawText
+        push    word 116
+        push    cx
+        push    word '>'
+        push    word 14
+        push    word 1
+        call    DrawChar
+        PRINTC  164, s_team, 15, 1
+        popa
+        ret
+
+; Name: DrawPauseOverlay
+; Purpose: draw PAUSED message box over the frozen gameplay frame
+; Inputs: none
+; Outputs: updates frame buffer
+; Registers changed: none
+DrawPauseOverlay:
+        pusha
+        BOX     80, 60, 160, 56, 15, 0
+        PRINTC  68, s_paused, 14, 2
+        PRINTC  94, s_resume, 15, 1
+        popa
+        ret
+
+; Name: DrawLifeLost
+; Purpose: draw the WORLD 1-1 / lives remaining screen
+; Inputs: lives
+; Outputs: updates frame buffer
+; Registers changed: none
+DrawLifeLost:
+        pusha
+        FILLRECT 0, 0, SCREEN_W, SCREEN_H, 0
+        PRINTC  36, s_worldbig, 15, 3
+        push    word 96
+        push    word 98
+        push    word gfx_mario_stand
+        push    word 0
+        call    DrawSprite
+        mov     byte [numbuf], 'x'
+        mov     byte [numbuf+1], ' '
+        NUMBER  [lives], 0, 1, numbuf+2
+        PRINT   140, 96, numbuf, 15, 3
+        PRINTC  150, s_liveslft, 14, 2
+        popa
+        ret
+
+; Name: DrawGameOver
+; Purpose: draw the Game Over screen with final score, coins, and time
+; Inputs: score_lo/hi, coins, time_left
+; Outputs: updates frame buffer
+; Registers changed: none
+DrawGameOver:
+        pusha
+        FILLRECT 0, 0, SCREEN_W, SCREEN_H, 0
+        BOX     40, 30, 240, 140, 4, 0
+        PRINTC  58, s_gameover, 12, 3
+        PRINT   72, 104, s_final, 15, 1
+        NUMBER  [score_lo], [score_hi], 6, numbuf
+        PRINT   176, 104, numbuf, 15, 1
+        PRINT   72, 124, s_coinslab, 14, 1
+        NUMBER  [coins], 0, 2, numbuf
+        PRINT   128, 124, numbuf, 14, 1
+        PRINT   168, 124, s_timelab, 14, 1
+        NUMBER  [time_left], 0, 3, numbuf
+        PRINT   216, 124, numbuf, 14, 1
+        PRINTC  148, s_entertitle, 10, 1
+        popa
+        ret
+
+; Name: DrawComplete
+; Purpose: draw Level Complete screen with score, coins, and time bonus
+; Inputs: score_before_lo/hi, coins, time_saved, bonus_val, score_lo/hi
+; Outputs: updates frame buffer
+; Registers changed: none
+DrawComplete:
+        pusha
+        FILLRECT 0, 0, SCREEN_W, SCREEN_H, 0
+        BOX     30, 20, 260, 160, 14, 1
+        PRINTC  34, s_lvlcomp, 14, 2
+        PRINT   56, 72, s_score2, 15, 1
+        NUMBER  [score_before_lo], [score_before_hi], 6, numbuf
+        PRINT   176, 72, numbuf, 15, 1
+        PRINT   56, 88, s_coins2, 15, 1
+        mov     byte [numbuf], 'x'
+        NUMBER  [coins], 0, 2, numbuf+1
+        PRINT   176, 88, numbuf, 15, 1
+        PRINT   56, 104, s_timeleft, 15, 1
+        NUMBER  [time_saved], 0, 3, numbuf
+        PRINT   176, 104, numbuf, 15, 1
+        PRINT   212, 104, s_x50, 15, 1
+        PRINT   56, 120, s_timebonus, 15, 1
+        mov     byte [numbuf], '+'
+        NUMBER  [bonus_val], 0, 5, numbuf+1
+        PRINT   176, 120, numbuf, 15, 1
+        PRINT   56, 136, s_finalscore, 14, 1
+        NUMBER  [score_lo], [score_hi], 6, numbuf
+        PRINT   176, 136, numbuf, 14, 1
+        PRINTC  158, s_cont, 10, 1
+        popa
+        ret
+
+; State Machine Handlers
+
+; Name: StateNone
+; Purpose: no-op handler for ST_EXIT table entry
+; Inputs: none
+; Outputs: none
+; Registers changed: none
+StateNone:
+        ret
+
+; Name: StateTitle
+; Purpose: handle Up/Down selection, Enter, and Esc on the Title screen
+; Inputs: keyhit[], menu_sel
+; Outputs: updates menu_sel, game_state, or starts NewGame
+; Registers changed: none
+StateTitle:
+        pusha
+        push    word KEY_UP
+        call    ConsumeKey
+        cmp     al, 0
+        je      .noup
+        mov     byte [menu_sel], 0
+.noup:
+        push    word KEY_DOWN
+        call    ConsumeKey
+        cmp     al, 0
+        je      .nodown
+        mov     byte [menu_sel], 1
+.nodown:
+        push    word KEY_ESC
+        call    ConsumeKey
+        cmp     al, 0
+        jne     .exit
+        push    word KEY_ENTER
+        call    ConsumeKey
+        cmp     al, 0
+        je      .draw
+        cmp     byte [menu_sel], 0
+        jne     .exit
+        call    NewGame
+        jmp     .out
+.exit:
+        mov     word [game_state], ST_EXIT
+        jmp     .out
+.draw:
+        call    DrawTitle
+        call    FlipScreen
+.out:
+        popa
+        ret
+
+; Name: StatePlaying
+; Purpose: run one full gameplay frame (input, physics, AI, collisions,
+;          clock, end checks, camera, and rendering)
+; Inputs: keyhit[], game variables
+; Outputs: updates all active game state and VGA screen
+; Registers changed: none
+StatePlaying:
+        pusha
+        push    word KEY_P
+        call    ConsumeKey
+        cmp     al, 0
+        je      .noP
+        mov     word [game_state], ST_PAUSE
+        call    DrawPauseOverlay
+        call    FlipScreen
+        jmp     .out
+.noP:
+        push    word KEY_ESC
+        call    ConsumeKey
+        cmp     al, 0
+        je      .play
+        mov     word [game_state], ST_TITLE
+        call    FlushHits
+        jmp     .out
+.play:
+        call    DebugKeys
+        inc     word [frame_cnt]
+        call    UpdateMario
+        call    UpdateEnemies
+        call    MarioTouchTiles
+        call    ResolveMario
+        call    UpdateClock
+        call    CheckEnd
+        call    UpdateCamera
+        call    DrawGameFrame
+        call    FlipScreen
+.out:
+        popa
+        ret
+
+; Name: StatePaused
+; Purpose: hold frozen frame until P resumes play or Esc exits to title
+; Inputs: keyhit[]
+; Outputs: updates game_state
+; Registers changed: none
+StatePaused:
+        pusha
+        push    word KEY_P
+        call    ConsumeKey
+        cmp     al, 0
+        je      .noP
+        mov     word [game_state], ST_PLAY
+        jmp     .out
+.noP:
+        push    word KEY_ESC
+        call    ConsumeKey
+        cmp     al, 0
+        je      .out
+        mov     word [game_state], ST_TITLE
+        call    FlushHits
+.out:
+        popa
+        ret
+
+; Name: StateDying
+; Purpose: animate Mario falling off-screen, then decrement lives and
+;          switch to ST_LIFELOST or ST_GAMEOVER
+; Inputs: dying_timer, mario_vy, lives
+; Outputs: updates mario_y, lives, game_state
+; Registers changed: none
+StateDying:
+        pusha
+        mov     ax, [mario_vy]
+        add     ax, GRAVITY
+        cmp     ax, MAX_FALL
+        jle     .store
+        mov     ax, MAX_FALL
+.store:
+        mov     [mario_vy], ax
+        call    MarioStepY
+        call    DrawGameFrame
+        call    FlipScreen
+        dec     word [dying_timer]
+        jnz     .out
+        dec     word [lives]
+        cmp     word [lives], 0
+        je      .gameover
+        mov     word [game_state], ST_LIFELOST
+        mov     word [lifelost_timer], LIFELOST_FRAMES
+        jmp     .out
+.gameover:
+        mov     word [game_state], ST_GAMEOVER
+        call    FlushHits
+.out:
+        popa
+        ret
+
+; Name: StateLifeLost
+; Purpose: show Life Lost screen for ~2 seconds, then reset level
+; Inputs: lifelost_timer
+; Outputs: updates lifelost_timer, game_state, and resets level
+; Registers changed: none
+StateLifeLost:
+        pusha
+        call    DrawLifeLost
+        call    FlipScreen
+        dec     word [lifelost_timer]
+        jnz     .out
+        call    ResetLevel
+        mov     word [game_state], ST_PLAY
+        call    FlushHits
+.out:
+        popa
+        ret
+
+; Name: StateWin
+; Purpose: slide Mario down flag pole, walk into castle, calculate time
+;          bonus, and switch to ST_COMPLETE
+; Inputs: win_phase, win_timer, mario_y, time_saved
+; Outputs: updates score, mario_y, mario_hidden, game_state
+; Registers changed: none
+StateWin:
+        pusha
+        cmp     byte [win_phase], 0
+        jne     .walk
+        add     word [mario_y], 2
+        cmp     word [mario_y], FLAG_BASE_Y
+        jl      .draw
+        mov     word [mario_y], FLAG_BASE_Y
+        mov     byte [win_phase], 1
+        mov     byte [mario_hidden], 1
+        mov     word [win_timer], WIN_WALK_FRAMES
+        jmp     .draw
+.walk:
+        dec     word [win_timer]
+        jnz     .draw
+        mov     ax, [score_lo]
+        mov     [score_before_lo], ax
+        mov     ax, [score_hi]
+        mov     [score_before_hi], ax
+        mov     ax, [time_saved]
+        mov     dx, 50
+        mul     dx
+        mov     [bonus_val], ax
+        push    ax
+        call    AddScore
+        mov     word [game_state], ST_COMPLETE
+        call    FlushHits
+.draw:
+        call    DrawGameFrame
+        call    FlipScreen
+        popa
+        ret
+
+; Name: StateComplete
+; Purpose: show Level Complete screen and return to Title on Enter
+; Inputs: keyhit[]
+; Outputs: updates game_state
+; Registers changed: none
+StateComplete:
+        pusha
+        call    DrawComplete
+        call    FlipScreen
+        push    word KEY_ENTER
+        call    ConsumeKey
+        cmp     al, 0
+        je      .out
+        mov     word [game_state], ST_TITLE
+        call    FlushHits
+.out:
+        popa
+        ret
+
+; Name: StateGameOver
+; Purpose: show Game Over screen and return to Title on Enter
+; Inputs: keyhit[]
+; Outputs: updates game_state
+; Registers changed: none
+StateGameOver:
+        pusha
+        call    DrawGameOver
+        call    FlipScreen
+        push    word KEY_ENTER
+        call    ConsumeKey
+        cmp     al, 0
+        je      .out
+        mov     word [game_state], ST_TITLE
+        call    FlushHits
+.out:
+        popa
+        ret
 
 ; Program Data
 state_table     dw StateTitle, StatePlaying, StatePaused, StateDying
