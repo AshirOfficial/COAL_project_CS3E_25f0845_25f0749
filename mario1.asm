@@ -786,7 +786,440 @@ DrawSprite:
         popa
         pop     bp
         ret     8
+; Name: UpdateClock
+; Purpose: decrement time_left once per real second (27.3 ticks) and
+;          tick down invulnerability blink timer
+; Inputs: tick_elapsed, clock_acc, time_left, invuln
+; Outputs: updates clock_acc, time_left, invuln
+; Registers changed: none
+UpdateClock:
+        push    ax
+        push    dx
+        mov     ax, [tick_elapsed]
+        cmp     ax, 4
+        jbe     .ok
+        mov     ax, 4
+.ok:
+        mov     dx, 10
+        mul     dx
+        add     [clock_acc], ax
+        cmp     word [clock_acc], 273
+        jb      .inv
+        sub     word [clock_acc], 273
+        dec     word [time_left]
+.inv:
+        cmp     word [invuln], 0
+        je      .out
+        dec     word [invuln]
+.out:
+        pop     dx
+        pop     ax
+        ret
 
+; Name: CheckEnd
+; Purpose: check pit fall, clock expiration, or flag pole contact
+; Inputs: mario_y, time_left, flag_hit
+; Outputs: triggers StartDying or StartWin if condition met
+; Registers changed: none
+CheckEnd:
+        pusha
+        call    MarioHeight
+        mov     bx, [mario_y]
+        sub     bx, ax
+        cmp     bx, 192
+        jl      .time
+        push    word 1
+        call    StartDying
+        jmp     .out
+.time:
+        cmp     word [time_left], 0
+        jg      .flag
+        push    word 0
+        call    StartDying
+        jmp     .out
+.flag:
+        cmp     byte [flag_hit], 0
+        je      .out
+        call    StartWin
+.out:
+        popa
+        ret
+
+; Name: StartWin
+; Purpose: award flag pole height points, snap Mario to pole, and enter
+;          ST_WIN sequence
+; Inputs: mario_y, flag_col, time_left
+; Outputs: updates score, game_state, mario_x, time_saved
+; Registers changed: none
+StartWin:
+        pusha
+        mov     word [game_state], ST_WIN
+        mov     ax, [mario_y]
+        dec     ax
+        shr     ax, 4
+        mov     bx, 5000
+        cmp     ax, 3
+        jbe     .award
+        mov     bx, 2000
+        cmp     ax, 4
+        je      .award
+        mov     bx, 800
+        cmp     ax, 5
+        je      .award
+        mov     bx, 400
+        cmp     ax, 7
+        jbe     .award
+        mov     bx, 100
+.award:
+        push    bx
+        call    AddScore
+        mov     ax, [flag_col]
+        shl     ax, 4
+        mov     [mario_x], ax
+        mov     word [mario_vx], 0
+        mov     word [mario_vy], 0
+        mov     byte [on_ground], 0
+        mov     word [win_timer], 0
+        mov     byte [win_phase], 0
+        mov     ax, [time_left]
+        mov     [time_saved], ax
+        call    FlushHits
+        popa
+        ret
+
+; Name: UpdateCamera
+; Purpose: scroll camera_x forward when Mario passes screen x=160, clamp
+;          at MAX_CAM, and block Mario at the left screen edge
+; Inputs: mario_x, camera_x
+; Outputs: updates camera_x and clamps mario_x
+; Registers changed: none
+UpdateCamera:
+        push    ax
+        mov     ax, [mario_x]
+        cmp     ax, 944
+        jle     .rightok
+        mov     ax, 944
+        mov     [mario_x], ax
+        mov     word [mario_vx], 0
+.rightok:
+        sub     ax, [camera_x]
+        cmp     ax, 160
+        jle     .leftwall
+        mov     ax, [mario_x]
+        sub     ax, 160
+        cmp     ax, MAX_CAM
+        jle     .limited
+        mov     ax, MAX_CAM
+.limited:
+        cmp     ax, [camera_x]
+        jle     .leftwall
+        mov     [camera_x], ax
+.leftwall:
+        mov     ax, [mario_x]
+        cmp     ax, [camera_x]
+        jge     .out
+        mov     ax, [camera_x]
+        mov     [mario_x], ax
+        mov     word [mario_vx], 0
+        mov     byte [mario_xf], 0
+.out:
+        pop     ax
+        ret
+
+; Name: DebugKeys
+; Purpose: check F1 (time=5), F2 (coins=99), and F3 (Super Mario) keys
+; Inputs: keyhit[]
+; Outputs: updates time_left, coins, or Mario HP
+; Registers changed: none
+DebugKeys:
+        push    ax
+        push    word KEY_F1
+        call    ConsumeKey
+        cmp     al, 0
+        je      .f2
+        mov     word [time_left], 5
+.f2:
+        push    word KEY_F2
+        call    ConsumeKey
+        cmp     al, 0
+        je      .f3
+        mov     word [coins], 99
+.f3:
+        push    word KEY_F3
+        call    ConsumeKey
+        cmp     al, 0
+        je      .out
+        push    word 2
+        call    SetHealth
+.out:
+        pop     ax
+        ret
+
+; Level & Game Reset
+
+; Name: ResetLevel
+; Purpose: restore map_work, enemies, hero position/form, clock, and
+;          camera while keeping score, coins, and lives
+; Inputs: map_orig, enemy_init
+; Outputs: resets level state variables
+; Registers changed: none
+ResetLevel:
+        pusha
+        push    es
+        mov     ax, ds
+        mov     es, ax
+        cld
+        mov     si, map_orig
+        mov     di, map_work
+        mov     cx, MAP_SIZE/2
+        rep     movsw
+        mov     si, enemy_init
+        mov     di, enemies
+        mov     cx, (MAX_ENT*E_SIZE)/2
+        rep     movsw
+        mov     word [mario_x], 32
+        mov     byte [mario_xf], 0
+        mov     word [mario_y], 160
+        mov     byte [mario_yf], 0
+        mov     word [mario_vx], 0
+        mov     word [mario_vy], 0
+        mov     word [mario_prev_y], 160
+        mov     byte [on_ground], 1
+        mov     byte [facing], 0
+        mov     byte [jump_prev], 0
+        mov     byte [jump_active], 0
+        mov     byte [hp], 1
+        mov     byte [form], 0
+        mov     word [invuln], 0
+        mov     word [stomp_chain], 0
+        mov     byte [flag_hit], 0
+        mov     byte [mario_hidden], 0
+        mov     word [camera_x], 0
+        mov     word [time_left], 300
+        mov     word [clock_acc], 0
+        mov     word [frame_cnt], 0
+        pop     es
+        popa
+        ret
+
+; Name: NewGame
+; Purpose: reset score, coins, and lives to 3, initialize level, and
+;          switch state to ST_PLAY
+; Inputs: none
+; Outputs: initializes new game session
+; Registers changed: none
+NewGame:
+        mov     word [score_lo], 0
+        mov     word [score_hi], 0
+        mov     word [coins], 0
+        mov     word [lives], 3
+        call    ResetLevel
+        mov     word [game_state], ST_PLAY
+        call    FlushHits
+        ret
+
+; World & Screen Rendering
+
+; Name: DrawEntities
+; Purpose: draw all visible active Goombas, Koopas, shells, and mushrooms
+; Inputs: enemies[], camera_x, frame_cnt
+; Outputs: updates frame buffer
+; Registers changed: none
+DrawEntities:
+        pusha
+        mov     si, enemies
+        mov     cx, MAX_ENT
+.next:
+        cmp     byte [si+E_TYPE], T_NONE
+        je      .skip
+        cmp     byte [si+E_STATE], S_WAIT
+        je      .skip
+        mov     di, [si+E_X]
+        sub     di, [camera_x]
+        cmp     di, -16
+        jle     .skip
+        cmp     di, SCREEN_W
+        jge     .skip
+        xor     dx, dx
+        mov     al, [si+E_TYPE]
+        cmp     al, T_GOOMBA
+        je      .goomba
+        cmp     al, T_MUSH
+        je      .mush
+        mov     bx, gfx_koopa
+        cmp     byte [si+E_STATE], S_SHELL
+        jb      .koopadir
+        mov     bx, gfx_shell
+        jmp     .draw
+.koopadir:
+        cmp     byte [si+E_DIR], 0
+        jl      .draw
+        mov     dx, FLAG_MIRROR
+        jmp     .draw
+.goomba:
+        mov     bx, gfx_goomba_flat
+        cmp     byte [si+E_STATE], S_FLAT
+        je      .draw
+        mov     bx, gfx_goomba
+        test    word [frame_cnt], 4
+        jz      .draw
+        mov     dx, FLAG_MIRROR
+        jmp     .draw
+.mush:
+        mov     bx, gfx_mushroom
+.draw:
+        mov     ax, [si+E_Y]
+        sub     ax, 16
+        push    di
+        push    ax
+        push    bx
+        push    dx
+        call    DrawSprite
+.skip:
+        add     si, E_SIZE
+        dec     cx
+        jnz     .next
+        popa
+        ret
+
+; Name: DrawMario
+; Purpose: draw Small or Super Mario sprite based on pose, facing, and
+;          invulnerability blink state
+; Inputs: mario_x, mario_y, camera_x, form, facing, invuln, on_ground
+; Outputs: updates frame buffer
+; Registers changed: none
+DrawMario:
+        pusha
+        cmp     byte [mario_hidden], 0
+        je      .shown
+        jmp     .done
+.shown:
+        cmp     word [invuln], 0
+        je      .visible
+        test    word [invuln], 2
+        jnz     .done
+.visible:
+        xor     dx, dx
+        cmp     byte [facing], 0
+        je      .noflip
+        mov     dx, FLAG_MIRROR
+.noflip:
+        xor     bx, bx
+        cmp     word [game_state], ST_DYING
+        je      .jump
+        cmp     byte [on_ground], 0
+        je      .jump
+        cmp     word [mario_vx], 0
+        je      .pose
+        test    word [frame_cnt], 4
+        jz      .pose
+        mov     bx, 2
+        jmp     .pose
+.jump:
+        mov     bx, 4
+.pose:
+        mov     si, [mario_x]
+        sub     si, [camera_x]
+        mov     di, [mario_y]
+        cmp     byte [form], 1
+        je      .super
+        sub     di, 16
+        push    si
+        push    di
+        push    word [small_pose+bx]
+        push    dx
+        call    DrawSprite
+        jmp     .done
+.super:
+        sub     di, 32
+        push    si
+        push    di
+        push    word gfx_super_top
+        push    dx
+        call    DrawSprite
+        add     di, 16
+        push    si
+        push    di
+        push    word [super_pose+bx]
+        push    dx
+        call    DrawSprite
+.done:
+        popa
+        ret
+
+; Name: DrawHUD
+; Purpose: draw top 16-pixel status bar with SCORE, COINS, WORLD, TIME,
+;          LIVES, and HP hearts
+; Inputs: score_lo/hi, coins, time_left, lives, hp, frame_cnt
+; Outputs: updates top 16 rows of frame buffer
+; Registers changed: none
+DrawHUD:
+        pusha
+        FILLRECT 0, 0, SCREEN_W, 16, 0
+        PRINT   4,   0, s_score,  14, 1
+        PRINT   68,  0, s_coins,  14, 1
+        PRINT   124, 0, s_world,  14, 1
+        PRINT   180, 0, s_time,   14, 1
+        PRINT   228, 0, s_lives,  14, 1
+        PRINT   272, 0, s_health, 14, 1
+        NUMBER  [score_lo], [score_hi], 6, numbuf
+        PRINT   4, 8, numbuf, 15, 1
+        mov     byte [numbuf], 'x'
+        NUMBER  [coins], 0, 2, numbuf+1
+        PRINT   68, 8, numbuf, 15, 1
+        PRINT   124, 8, s_worldval, 15, 1
+        NUMBER  [time_left], 0, 3, numbuf
+        mov     ax, 15
+        cmp     word [time_left], 100
+        jae     .drawtime
+        test    word [frame_cnt], 8     ; blink red when time < 100
+        jz      .drawtime
+        mov     ax, 12
+.drawtime:
+        PRINT   180, 8, numbuf, ax, 1
+        mov     byte [numbuf], 'x'
+        NUMBER  [lives], 0, 2, numbuf+1
+        PRINT   228, 8, numbuf, 15, 1
+        mov     ax, 8
+        cmp     byte [hp], 1
+        jb      .h1
+        mov     ax, 12
+.h1:
+        push    word 276
+        push    word 8
+        push    word 3
+        push    ax
+        push    word 1
+        call    DrawChar
+        mov     ax, 8
+        cmp     byte [hp], 2
+        jb      .h2
+        mov     ax, 12
+.h2:
+        push    word 290
+        push    word 8
+        push    word 3
+        push    ax
+        push    word 1
+        call    DrawChar
+        popa
+        ret
+
+; Name: DrawGameFrame
+; Purpose: render a full gameplay frame into the off-screen buffer
+; Inputs: game state, map_work, enemies[], Mario variables
+; Outputs: updates frame buffer
+; Registers changed: none
+DrawGameFrame:
+        pusha
+        call    ClearFrame
+        call    DrawMap
+        call    DrawEntities
+        call    DrawMario
+        call    DrawHUD
+        FILLRECT 0, 192, SCREEN_W, 8, 0
+        popa
+        ret
 
 ; Program Data
 state_table     dw StateTitle, StatePlaying, StatePaused, StateDying
