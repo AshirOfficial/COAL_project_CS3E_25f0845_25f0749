@@ -788,6 +788,8 @@ DrawSprite:
         ret     8
 
 
+%include "istafa.asm"
+
 ; Program Data
 state_table     dw StateTitle, StatePlaying, StatePaused, StateDying
                 dw StateLifeLost, StateWin, StateComplete, StateGameOver
