@@ -128,3 +128,251 @@ FlushHits:
         pop     cx
         pop     ax
         ret
+
+; Tile Map Helpers
+
+; Name: TileOffset
+; Purpose: convert world pixel (px, py) into a map array byte index
+; Inputs: [bp+6]=px, [bp+4]=py
+; Outputs: AX = (py/16)*60 + (px/16)
+; Registers changed: AX
+TileOffset:
+        push    bp
+        mov     bp, sp
+        push    bx
+        mov     bx, [bp+4]
+        shr     bx, 4                   ; row = py / 16
+        mov     ax, bx
+        shl     ax, 6                   ; row * 64
+        shl     bx, 2                   ; row * 4
+        sub     ax, bx                  ; row * 60 (MAP_COLS)
+        mov     bx, [bp+6]
+        shr     bx, 4                   ; col = px / 16
+        add     ax, bx
+        pop     bx
+        pop     bp
+        ret     4
+
+; Name: GetTile
+; Purpose: return the tile code in map_work at world coordinates (px, py)
+; Inputs: [bp+6]=px, [bp+4]=py
+; Outputs: AX = tile ID (1 if outside left/right edge, 0 if above/below)
+; Registers changed: AX
+GetTile:
+        push    bp
+        mov     bp, sp
+        push    bx
+        push    si
+        mov     ax, [bp+6]
+        cmp     ax, 0
+        jl      .wall                   ; left boundary acts as solid wall
+        cmp     ax, LEVEL_PIX
+        jge     .wall                   ; right boundary acts as solid wall
+        mov     bx, [bp+4]
+        cmp     bx, 0
+        jl      .air                    ; above map is open sky
+        cmp     bx, 192
+        jge     .air                    ; below row 11 is pit/open space
+        shr     ax, 4
+        mov     si, ax                  ; column index
+        shr     bx, 4
+        mov     ax, bx
+        shl     ax, 6
+        shl     bx, 2
+        sub     ax, bx                  ; row * 60
+        mov     bx, ax
+        mov     al, [map_work+bx+si]
+        xor     ah, ah
+        jmp     .out
+.wall:
+        mov     ax, 1
+        jmp     .out
+.air:
+        xor     ax, ax
+.out:
+        pop     si
+        pop     bx
+        pop     bp
+        ret     4
+
+; Name: IsSolid
+; Purpose: check whether the tile at world (px, py) blocks movement
+; Inputs: [bp+6]=px, [bp+4]=py
+; Outputs: AX = 1 if solid (codes 1..10), else 0
+; Registers changed: AX
+IsSolid:
+        push    bp
+        mov     bp, sp
+        push    word [bp+6]
+        push    word [bp+4]
+        call    GetTile
+        cmp     al, 1                   ; tile 0 (sky), 11 (coin), 12 (flag) are non-solid
+        jb      .no
+        cmp     al, 10
+        ja      .no
+        mov     ax, 1
+        jmp     .out
+.no:
+        xor     ax, ax
+.out:
+        pop     bp
+        ret     4
+
+; Name: DrawTile
+; Purpose: draw one 16x16 map tile at screen (x, y)
+; Inputs: [bp+8]=tile code, [bp+6]=screen x, [bp+4]=screen y
+; Outputs: updates frame buffer
+; Registers changed: none
+DrawTile:
+        push    bp
+        mov     bp, sp
+        push    ax
+        push    bx
+        mov     bx, [bp+8]
+        shl     bx, 1                   ; word table index = tile * 2
+        mov     ax, [tile_addr+bx]
+        push    word [bp+6]
+        push    word [bp+4]
+        push    ax
+        push    word 0                  ; no mirror/half flags
+        call    DrawSprite
+        pop     bx
+        pop     ax
+        pop     bp
+        ret     6
+
+; Name: DrawMap
+; Purpose: render the 21 visible tile columns shifted by camera_x mod 16
+; Inputs: camera_x, map_work
+; Outputs: updates frame buffer
+; Registers changed: none
+DrawMap:
+        pusha
+        mov     ax, [camera_x]
+        mov     dx, ax
+        and     dx, 15                  ; sub-tile pixel scroll offset (0..15)
+        shr     ax, 4                   ; first visible column index
+        mov     [first_col], ax
+        xor     bx, bx
+.col:
+        mov     ax, [first_col]
+        add     ax, bx
+        cmp     ax, MAP_COLS
+        jae     .done
+        mov     si, ax                  ; map offset starting at row 0 of this column
+        xor     di, di                  ; screen y = 0
+        mov     cx, MAP_ROWS
+.row:
+        mov     al, [map_work+si]
+        cmp     al, TILE_SKY
+        je      .nexttile               ; sky already cleared by ClearFrame
+        xor     ah, ah
+        cmp     cx, 1                   ; bottom row (row 11) uses dirt instead of grass top
+        jne     .usecode
+        cmp     al, TILE_GROUND
+        jne     .usecode
+        mov     al, 13
+.usecode:
+        push    ax
+        mov     ax, bx
+        shl     ax, 4
+        sub     ax, dx                  ; screen_x = col*16 - (camera_x mod 16)
+        push    ax
+        push    di
+        call    DrawTile
+.nexttile:
+        add     si, MAP_COLS            ; step down one row in map_work
+        add     di, TILE
+        dec     cx
+        jnz     .row
+        inc     bx
+        cmp     bx, 21                  ; 20 full columns + 1 partial edge column
+        jb      .col
+.done:
+        popa
+        ret
+
+; Score, Lives & Health Helpers
+
+; Name: AddScore
+; Purpose: add points to the 32-bit score and clamp at 999,999
+; Inputs: [bp+4]=points to add
+; Outputs: updates score_lo and score_hi
+; Registers changed: none
+AddScore:
+        push    bp
+        mov     bp, sp
+        push    ax
+        mov     ax, [bp+4]
+        add     [score_lo], ax
+        adc     word [score_hi], 0      ; 32-bit carry into high word
+        cmp     word [score_hi], 0Fh    ; 999,999 = 0F423Fh
+        jb      .ok
+        ja      .clamp
+        cmp     word [score_lo], 423Fh
+        jbe     .ok
+.clamp:
+        mov     word [score_hi], 0Fh
+        mov     word [score_lo], 423Fh
+.ok:
+        pop     ax
+        pop     bp
+        ret     2
+
+; Name: GiveLife
+; Purpose: increment lives counter up to a maximum of 99
+; Inputs: lives
+; Outputs: updates lives
+; Registers changed: none
+GiveLife:
+        cmp     word [lives], 99
+        jae     .no
+        inc     word [lives]
+.no:
+        ret
+
+; Name: CollectCoin
+; Purpose: award 200 points, increment coins, and grant 1-UP at 100 coins
+; Inputs: coins
+; Outputs: updates score, coins, and possibly lives
+; Registers changed: none
+CollectCoin:
+        push    word 200
+        call    AddScore
+        inc     word [coins]
+        cmp     word [coins], 100
+        jb      .ok
+        mov     word [coins], 0         ; reset coin counter after 1-UP
+        call    GiveLife
+.ok:
+        ret
+
+; Name: SetHealth
+; Purpose: set Mario's HP (1 or 2) and sync his Small/Super form flag
+; Inputs: [bp+4]=new HP (1 or 2)
+; Outputs: updates hp and form
+; Registers changed: none
+SetHealth:
+        push    bp
+        mov     bp, sp
+        push    ax
+        mov     al, [bp+4]
+        mov     [hp], al
+        dec     al                      ; form = 0 (Small) or 1 (Super)
+        mov     [form], al
+        pop     ax
+        pop     bp
+        ret     2
+
+; Name: MarioHeight
+; Purpose: return Mario's current hitbox height in pixels
+; Inputs: form
+; Outputs: AX = 16 (Small) or 32 (Super)
+; Registers changed: AX
+MarioHeight:
+        mov     ax, 16
+        cmp     byte [form], 0
+        je      .small
+        mov     ax, 32
+.small:
+        ret
